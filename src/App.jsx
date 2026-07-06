@@ -5,7 +5,24 @@ import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pi
 
 const APPS_SCRIPT_URL = import.meta.env.VITE_APPS_SCRIPT_URL || "https://script.google.com/macros/s/AKfycbxHyZPSNlYFI0LhMhdeByEfYygtMvA-sVEFpCaMAvCLpjLt8VnhWNB2t0cz7mmUomH9/exec";
 
-// Login eliminado: la app entra directo sin usuario ni contraseña.
+// ─── Acceso por mail y proyecto ───────────────────────────────────────────────
+const APP_LOGIN_STORAGE_KEY = "dm_admin_mail_login_v1";
+const USER_PROJECT_ACCESS = {
+  "cristhian.nunez@deltamining.com.ar": "JOSE MARIA",
+  "oscar.banega@deltamining.com.ar": "JOSE MARIA",
+  "romina.lopez@deltamining.com.ar": "FILO DEL SOL",
+  "mauro.miranda@deltamining.com.ar": "FILO DEL SOL",
+  "mahuel.garcia@deltamining.com.ar": "ADMIN",
+  "nahuel.garcia@deltamining.com.ar": "ADMIN",
+};
+function normalizeLoginEmail(email){return String(email||"").trim().toLowerCase();}
+function getUserProjectAccess(email){
+  const normalized=normalizeLoginEmail(email);
+  const access=USER_PROJECT_ACCESS[normalized]||null;
+  if(!access)return null;
+  return{email:normalized,role:access,project:access==="ADMIN"?"TODOS":access,isAdmin:access==="ADMIN"};
+}
+
 
 // ─── Máquinas excluidas (camionetas, camiones, auxiliares) ────────────────────
 const EXCLUDED_TYPES = new Set([
@@ -1713,6 +1730,7 @@ async function fetchSource(url,source,{force=false}={}){return fetchAction(url,s
 const VIEW_SOURCES={
   controlErrores:["rop02_fs","rop02_jm"],
   ctrlEquipo:["rop02_fs","rop02_jm"],
+  control:["rop02_fs","rop02_jm","rop05"],
 };
 
 // ─── ViewListaMaestraEquipos ──────────────────────────────────────────────────
@@ -5046,13 +5064,7 @@ function ViewControl({control,rop02All,rop05,extState,setExtState}){
         <div style={{display:"flex",gap:7,alignItems:"center",flexWrap:"wrap"}}>
           <TabBtn active={mode==="dia"} onClick={()=>setMode("dia")}>Por día</TabBtn>
           <TabBtn active={mode==="periodo"} onClick={()=>setMode("periodo")}>Por período</TabBtn>
-          <button onClick={()=>generarReporteControl(
-            (fecha&&mode==="dia"?fmtFecha(fecha):(fechaD||fechaH)?`${fmtFecha(fechaD)} → ${fmtFecha(fechaH)}`:"Todo el período"),
-            filteredData.faltanEn05,
-            filteredData.faltanEn02
-          )} style={{marginLeft:8,display:"flex",alignItems:"center",gap:6,padding:"7px 14px",borderRadius:7,border:`1px solid ${C.accent}`,background:C.accentDim,color:C.accent,cursor:"pointer",fontSize:12,fontWeight:700,fontFamily:"Inter",letterSpacing:".04em"}}>
-            📄 Guardar Reporte
-          </button>
+          
         </div>
         {/* Fila 2: filtros */}
         <div style={{display:"flex",flexWrap:"wrap",gap:10,alignItems:"flex-end"}}>
@@ -5087,6 +5099,37 @@ function ViewControl({control,rop02All,rop05,extState,setExtState}){
     {key:"unidad",label:"Unidad",render:v=><Badge color={C.teal}>{v}</Badge>},
     {key:"_",label:"Problema",render:()=><span style={{color:C.yellow,fontSize:11}}>Sin parte diario en ROP02</span>},
   ];
+  const quickErrorRows=useMemo(()=>{
+    const sinProduccion=filteredData.faltanEn05.map(r=>({
+      ...r,
+      prioridad:"CRÍTICO",
+      tipoError:"Sin producción",
+      accion:"Cargar ROP05",
+      detalle:"Hay parte diario ROP02, pero falta la producción en ROP05."
+    }));
+    const sinParte=filteredData.faltanEn02.map(r=>({
+      ...r,
+      prioridad:"CRÍTICO",
+      tipoError:"Sin parte diario",
+      accion:"Cargar / revisar ROP02",
+      detalle:"Hay producción cargada en ROP05, pero falta el parte diario en ROP02."
+    }));
+    return [...sinProduccion,...sinParte]
+      .sort((a,b)=>String(a.fecha||"").localeCompare(String(b.fecha||"")) || String(a.maquina||"").localeCompare(String(b.maquina||"")))
+      .slice(0,12);
+  },[filteredData]);
+
+  const quickErrorCols=[
+    {key:"prioridad",label:"Prioridad",width:90,render:v=><Badge color={C.red}>{v}</Badge>},
+    {key:"fecha",label:"Fecha",width:95,render:v=>fmtFecha(v)},
+    {key:"proyecto",label:"Proyecto",width:120,render:v=><Badge color={proyColor(v)}>{v||"—"}</Badge>},
+    {key:"supervisor",label:"Supervisor",width:130,render:v=><span style={{color:C.blue,fontWeight:700}}>{v||"—"}</span>},
+    {key:"maquina",label:"Máquina",width:120,render:v=><Badge color={C.purple}>{v||"—"}</Badge>},
+    {key:"tipoError",label:"Error",width:125,render:v=><span style={{color:v==="Sin producción"?C.red:C.yellow,fontWeight:800}}>{v}</span>},
+    {key:"accion",label:"Qué hacer",width:150,render:v=><span style={{color:C.text,fontWeight:700}}>{v}</span>},
+    {key:"detalle",label:"Detalle",wrap:true,render:v=><span style={{color:C.textSub}}>{v}</span>},
+  ];
+
 
   return(
     <div className="fade-in" style={{display:"flex",flexDirection:"column",gap:14}}>
@@ -5100,107 +5143,75 @@ function ViewControl({control,rop02All,rop05,extState,setExtState}){
 
       {sub==="dashboard"&&(
         <div style={{display:"flex",flexDirection:"column",gap:14}}>
-          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:10}}>
-            <StatCard icon="consist" label="Partes Consistentes" value={fmtPct(filteredData.consistencia)} sub={sem.label} color={sem.color} small/>
-            <StatCard icon="alert" label="Problemas" value={filteredData.problemas} sub="registros" color={C.red} small/>
-            <StatCard icon="warn" label="Supervisor c/ más faltas" value={(()=>{
-              const m={};
-              filteredData.faltanEn05.forEach(r=>{if(r.supervisor)m[r.supervisor]=(m[r.supervisor]||0)+1;});
-              const top=Object.entries(m).sort((a,b)=>b[1]-a[1])[0];
-              return top?top[0]:"—";
-            })()} sub={(()=>{
-              const m={};
-              filteredData.faltanEn05.forEach(r=>{if(r.supervisor)m[r.supervisor]=(m[r.supervisor]||0)+1;});
-              const top=Object.entries(m).sort((a,b)=>b[1]-a[1])[0];
-              return top?`${top[1]} registros sin carga`:"sin datos";
-            })()} color={C.red} small/>
-            <StatCard icon="warn" label="Equipos con problemas" value={uniq([...filteredData.faltanEn05.map(r=>r.maquina),...filteredData.faltanEn02.map(r=>r.maquina)]).length} sub="con inconsistencias" color={C.red} small/>
-            <StatCard icon="warn" label="Sin producción" value={filteredData.faltanEn05.length} sub="→ ROP05 faltante" color={C.red} small/>
-            <StatCard icon="warn" label="Sin parte diario" value={filteredData.faltanEn02.length} sub="→ ROP02 faltante" color={C.yellow} small/>
-          </div>
-          <div style={{display:"grid",gridTemplateColumns:"2fr 3fr",gap:14}}>
+          <div style={{display:"grid",gridTemplateColumns:"minmax(260px,360px) 1fr",gap:14,alignItems:"stretch"}}>
             <Card title="Índice de Consistencia">
-              <div style={{padding:"20px 24px",display:"flex",alignItems:"center",gap:24}}>
-                <div style={{width:108,height:108,borderRadius:"50%",border:`5px solid ${sem.color}`,background:sem.dim,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",boxShadow:`0 0 32px ${sem.color}33`,flexShrink:0}}>
-                  <span style={{fontFamily:"Inter",fontSize:28,fontWeight:800,color:sem.color}}>{filteredData.consistencia}%</span>
-                  <span style={{fontSize:9,color:sem.color,fontWeight:700,letterSpacing:".1em"}}>{sem.label}</span>
+              <div style={{padding:"22px 24px",display:"flex",alignItems:"center",gap:22}}>
+                <div style={{width:126,height:126,borderRadius:"50%",border:`6px solid ${sem.color}`,background:sem.dim,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",boxShadow:`0 0 34px ${sem.color}33`,flexShrink:0}}>
+                  <span style={{fontFamily:"Inter",fontSize:32,fontWeight:900,color:sem.color,lineHeight:1}}>{filteredData.consistencia}%</span>
+                  <span style={{fontSize:10,color:sem.color,fontWeight:800,letterSpacing:".12em",marginTop:6}}>{sem.label}</span>
                 </div>
-                <div style={{flex:1}}>
-                  <div style={{fontFamily:"Inter",fontSize:14,fontWeight:700,color:C.text,marginBottom:8}}>Compara ROP02 productivos vs ROP05</div>
-                  <p style={{fontSize:12,color:C.textSub,lineHeight:1.6,marginBottom:12}}>Cruce por <strong style={{color:C.text}}>fecha + máquina</strong>. Excluye camionetas y auxiliares.</p>
-                  <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:8}}>
-                    {[{l:"Total",v:filteredData.total,c:C.blue},{l:"Problemas",v:filteredData.problemas,c:C.red},{l:"OK",v:filteredData.total-filteredData.problemas,c:C.green}].map(({l,v,c})=>(
-                      <div key={l} style={{background:c+"15",borderRadius:8,padding:"10px 12px",border:`1px solid ${c}33`}}>
-                        <div style={{fontFamily:"Inter",fontSize:20,fontWeight:800,color:c}}>{v}</div>
-                        <div style={{fontSize:10,color:C.textMuted}}>{l}</div>
-                      </div>
-                    ))}
+                <div style={{display:"flex",flexDirection:"column",gap:9,minWidth:0}}>
+                  <div style={{fontFamily:"Inter",fontSize:15,fontWeight:800,color:C.text}}>Control ROP02 vs ROP05</div>
+                  <div style={{fontSize:12,color:C.textSub,lineHeight:1.55}}>Cruce automático por <strong style={{color:C.text}}>fecha + máquina</strong>. Se excluyen camionetas, camiones y equipos auxiliares.</div>
+                  <div style={{display:"flex",gap:8,flexWrap:"wrap",marginTop:2}}>
+                    <Badge color={C.blue}>{filteredData.total} registros</Badge>
+                    <Badge color={C.green}>{Math.max(0,filteredData.total-filteredData.problemas)} OK</Badge>
+                    <Badge color={filteredData.problemas?C.red:C.green}>{filteredData.problemas} problemas</Badge>
                   </div>
                 </div>
               </div>
             </Card>
-            <Card title="Umbrales">
-              <div style={{padding:14,display:"flex",flexDirection:"column",gap:8}}>
-                {[["≥ 90%","ÓPTIMO",C.green],["70–89%","ATENCIÓN",C.yellow],["< 70%","CRÍTICO",C.red]].map(([r,l,c])=>(
-                  <div key={l} style={{background:c+"15",borderRadius:8,padding:"10px 14px",border:`1px solid ${c}33`,display:"flex",alignItems:"center",justifyContent:"space-between"}}>
-                    <span style={{fontFamily:"Inter",fontSize:16,fontWeight:800,color:c}}>{r}</span><Badge color={c}>{l}</Badge>
+
+            <Card title="Resumen de errores">
+              <div style={{padding:14,display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))",gap:10}}>
+                <div style={{background:C.redDim,border:`1px solid ${C.red}33`,borderRadius:10,padding:"14px 16px"}}>
+                  <div style={{fontSize:11,color:C.textSub,fontWeight:700,textTransform:"uppercase",letterSpacing:".08em"}}>Sin producción</div>
+                  <div style={{fontFamily:"Inter",fontSize:30,fontWeight:900,color:C.red,marginTop:4}}>{filteredData.faltanEn05.length}</div>
+                  <div style={{fontSize:11,color:C.textMuted}}>Hay parte ROP02, falta ROP05</div>
+                </div>
+                <div style={{background:C.yellowDim,border:`1px solid ${C.yellow}33`,borderRadius:10,padding:"14px 16px"}}>
+                  <div style={{fontSize:11,color:C.textSub,fontWeight:700,textTransform:"uppercase",letterSpacing:".08em"}}>Sin parte diario</div>
+                  <div style={{fontFamily:"Inter",fontSize:30,fontWeight:900,color:C.yellow,marginTop:4}}>{filteredData.faltanEn02.length}</div>
+                  <div style={{fontSize:11,color:C.textMuted}}>Hay ROP05, falta ROP02</div>
+                </div>
+                <div style={{background:C.purpleDim,border:`1px solid ${C.purple}33`,borderRadius:10,padding:"14px 16px"}}>
+                  <div style={{fontSize:11,color:C.textSub,fontWeight:700,textTransform:"uppercase",letterSpacing:".08em"}}>Equipos afectados</div>
+                  <div style={{fontFamily:"Inter",fontSize:30,fontWeight:900,color:C.purple,marginTop:4}}>{uniq([...filteredData.faltanEn05.map(r=>r.maquina),...filteredData.faltanEn02.map(r=>r.maquina)]).length}</div>
+                  <div style={{fontSize:11,color:C.textMuted}}>Con alguna inconsistencia</div>
+                </div>
+                <div style={{background:C.blueDim,border:`1px solid ${C.blue}33`,borderRadius:10,padding:"14px 16px"}}>
+                  <div style={{fontSize:11,color:C.textSub,fontWeight:700,textTransform:"uppercase",letterSpacing:".08em"}}>Supervisor crítico</div>
+                  <div style={{fontFamily:"Inter",fontSize:18,fontWeight:900,color:C.blue,marginTop:8,lineHeight:1.15}}>{(()=>{
+                    const m={};
+                    [...filteredData.faltanEn05,...filteredData.faltanEn02].forEach(r=>{if(r.supervisor)m[r.supervisor]=(m[r.supervisor]||0)+1;});
+                    const top=Object.entries(m).sort((a,b)=>b[1]-a[1])[0];
+                    return top?top[0]:"—";
+                  })()}</div>
+                  <div style={{fontSize:11,color:C.textMuted,marginTop:4}}>{(()=>{
+                    const m={};
+                    [...filteredData.faltanEn05,...filteredData.faltanEn02].forEach(r=>{if(r.supervisor)m[r.supervisor]=(m[r.supervisor]||0)+1;});
+                    const top=Object.entries(m).sort((a,b)=>b[1]-a[1])[0];
+                    return top?`${top[1]} registros con problema`:"Sin errores";
+                  })()}</div>
+                </div>
+              </div>
+              <div style={{padding:"0 14px 14px"}}>
+                <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,margin:"2px 0 10px"}}>
+                  <div>
+                    <div style={{fontSize:13,fontWeight:900,color:C.text}}>Listado rápido para corregir</div>
+                    <div style={{fontSize:11,color:C.textMuted,marginTop:2}}>Primeros {quickErrorRows.length} errores pendientes según los filtros actuales.</div>
                   </div>
-                ))}
+                  <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+                    {filteredData.faltanEn05.length>0&&<button onClick={()=>setSub("sinprod")} style={{padding:"6px 9px",borderRadius:7,border:`1px solid ${C.red}44`,background:C.redDim,color:C.red,fontSize:11,fontWeight:800,cursor:"pointer"}}>Ver sin producción</button>}
+                    {filteredData.faltanEn02.length>0&&<button onClick={()=>setSub("sinparte")} style={{padding:"6px 9px",borderRadius:7,border:`1px solid ${C.yellow}44`,background:C.yellowDim,color:C.yellow,fontSize:11,fontWeight:800,cursor:"pointer"}}>Ver sin parte</button>}
+                  </div>
+                </div>
+                {quickErrorRows.length>0
+                  ? <Table cols={quickErrorCols} rows={quickErrorRows} maxH={260} emptyMsg="Sin errores pendientes" disableTooltip/>
+                  : <AlertBanner type="success">Sin errores pendientes para los filtros seleccionados.</AlertBanner>}
               </div>
             </Card>
           </div>
-          {inconsistFecha.length>0&&(
-            <Card title="Inconsistencias por fecha">
-              <div style={{padding:"10px 6px"}}>
-                <ResponsiveContainer width="100%" height={180}>
-                  <BarChart data={inconsistFecha} margin={{left:0,right:16}}>
-                    <CartesianGrid strokeDasharray="3 3" stroke={C.border} vertical={false}/>
-                    <XAxis dataKey="fecha" tick={{fill:C.textMuted,fontSize:9}} axisLine={false} tickLine={false}/>
-                    <YAxis tick={{fill:C.textMuted,fontSize:10}} axisLine={false} tickLine={false} allowDecimals={false}/>
-                    <Tooltip content={<ChartTip/>}/>
-                    <Bar dataKey="sinProd" name="Sin producción" fill={C.red} radius={[4,4,0,0]} stackId="a"/>
-                    <Bar dataKey="sinParte" name="Sin parte diario" fill={C.yellow} radius={[4,4,0,0]} stackId="a"/>
-                    <Legend iconSize={8} wrapperStyle={{fontSize:10,color:C.textSub}}/>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </Card>
-          )}
-          {filteredData.faltanEn05.length+filteredData.faltanEn02.length>0&&(
-            <Card title="Máquinas con más inconsistencias">
-              <div style={{padding:"12px 6px"}}>
-                {(()=>{
-                  const m={};
-                  filteredData.faltanEn05.forEach(r=>{m[r.maquina]=m[r.maquina]||{maq:r.maquina,sinProd:0,sinParte:0};m[r.maquina].sinProd++;});
-                  filteredData.faltanEn02.forEach(r=>{m[r.maquina]=m[r.maquina]||{maq:r.maquina,sinProd:0,sinParte:0};m[r.maquina].sinParte++;});
-                  const top=Object.values(m).sort((a,b)=>(b.sinProd+b.sinParte)-(a.sinProd+a.sinParte)).slice(0,10);
-                  return(
-                    <ResponsiveContainer width="100%" height={Math.max(160,top.length*28)}>
-                      <BarChart data={top} layout="vertical" margin={{left:8,right:16}}>
-                        <CartesianGrid strokeDasharray="3 3" stroke={C.border} horizontal={false}/>
-                        <XAxis type="number" tick={{fill:C.textMuted,fontSize:10}} axisLine={false} tickLine={false} allowDecimals={false}/>
-                        <YAxis type="category" dataKey="maq" tick={{fill:C.textSub,fontSize:10}} width={84} axisLine={false} tickLine={false}/>
-                        <Tooltip content={<ChartTip/>}/>
-                        <Bar dataKey="sinProd" name="Sin producción" fill={C.red} radius={[0,4,4,0]} stackId="a"/>
-                        <Bar dataKey="sinParte" name="Sin parte diario" fill={C.yellow} radius={[0,4,4,0]} stackId="a"/>
-                        <Legend iconSize={8} wrapperStyle={{fontSize:10,color:C.textSub}}/>
-                      </BarChart>
-                    </ResponsiveContainer>
-                  );
-                })()}
-              </div>
-            </Card>
-          )}
-          <Card title="Reglas de Validación">
-            <div style={{padding:14,display:"flex",flexDirection:"column",gap:9}}>
-              {[["1","Máquina productiva en ROP02 → debe estar en ROP05",C.green],["2","Máquina en ROP05 → debe existir en ROP02",C.green],["3","Camionetas, camiones y auxiliares → excluidos del control",C.blue],["4","Comparación por fecha + máquina",C.blue],["5","Sin producción registrada → inconsistencia tipo A",C.yellow],["6","Sin parte diario → inconsistencia tipo B",C.yellow]].map(([n,d,c])=>(
-                <div key={n} style={{display:"flex",gap:8,alignItems:"flex-start"}}>
-                  <span style={{width:20,height:20,borderRadius:"50%",background:c+"22",border:`1px solid ${c}44`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:10,fontWeight:700,color:c,flexShrink:0}}>{n}</span>
-                  <span style={{fontSize:12,color:C.textSub,lineHeight:1.5}}>{d}</span>
-                </div>
-              ))}
-            </div>
-          </Card>
         </div>
       )}
       {sub==="sinprod"&&(
@@ -11298,6 +11309,38 @@ function clearSavedDataSources(){
   }catch(_){}
 }
 
+
+function LoginScreen({email,setEmail,onLogin,error}){
+  return(
+    <>
+      <style>{STYLES}</style>
+      <div style={{minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",padding:20,background:"rgba(0,0,0,.35)"}}>
+        <form onSubmit={onLogin} style={{width:"100%",maxWidth:420,background:"rgba(22,22,22,.86)",border:`1px solid ${C.border}`,borderRadius:18,padding:24,boxShadow:"0 24px 90px rgba(0,0,0,.55)",backdropFilter:"blur(10px)",WebkitBackdropFilter:"blur(10px)"}}>
+          <div style={{display:"flex",alignItems:"center",gap:12,marginBottom:18}}>
+            <img src={LOGO} alt="Delta Mining" style={{height:58,display:"block"}}/>
+            <div>
+              <div style={{fontSize:20,fontWeight:900,color:C.accent,letterSpacing:".04em"}}>DELTA MINING APP</div>
+              <div style={{fontSize:12,color:C.textSub,marginTop:2}}>Control administrativo por proyecto</div>
+            </div>
+          </div>
+          <label style={{fontSize:11,color:C.textMuted,textTransform:"uppercase",letterSpacing:".08em",fontWeight:800}}>Ingresá tu mail</label>
+          <input
+            type="email"
+            value={email}
+            onChange={e=>setEmail(e.target.value)}
+            placeholder="tu.mail@deltamining.com.ar"
+            autoFocus
+            style={{width:"100%",marginTop:8,background:C.surface,border:`1px solid ${C.border}`,borderRadius:10,color:C.text,padding:"12px 14px",fontSize:14,fontFamily:"Inter",outline:"none"}}
+          />
+          {error&&<div style={{marginTop:12,padding:"10px 12px",background:C.redDim,border:`1px solid ${C.red}55`,borderRadius:9,color:C.red,fontSize:12,fontWeight:700}}>{error}</div>}
+          <button type="submit" style={{width:"100%",marginTop:16,background:C.accent,border:`1px solid ${C.accent}`,borderRadius:10,color:"#fff",padding:"12px 14px",fontSize:13,fontWeight:900,cursor:"pointer",fontFamily:"Inter"}}>Iniciar sesión</button>
+          <div style={{marginTop:12,fontSize:11,color:C.textMuted,lineHeight:1.45}}>El proyecto visible se asigna automáticamente según el mail autorizado. El usuario ADMIN puede ver todos los proyectos.</div>
+        </form>
+      </div>
+    </>
+  );
+}
+
 export default function App(){
   const savedAppFilters=readSavedAppFilters();
   const savedAppData=readSavedDataSources();
@@ -11309,7 +11352,37 @@ export default function App(){
     return base;
   };
   const savedOr=(key,def)=>normalizeSavedState(savedAppFilters&&savedAppFilters[key],def);
-  // Acceso directo habilitado: sin login, sin usuario y sin contraseña.
+  const[loginEmail,setLoginEmail]=useState(()=>{try{return window.localStorage.getItem(APP_LOGIN_STORAGE_KEY)||"";}catch(_){return"";}});
+  const[loginDraft,setLoginDraft]=useState(loginEmail||"");
+  const[loginError,setLoginError]=useState("");
+  const currentUserAccess=useMemo(()=>getUserProjectAccess(loginEmail),[loginEmail]);
+  const userProjectLabel=currentUserAccess?.isAdmin?"ADMIN":(currentUserAccess?.project||"");
+  const userCanSeeProject=useCallback((project)=>{
+    if(!currentUserAccess)return false;
+    if(currentUserAccess.isAdmin)return true;
+    return normProject(project)===normProject(currentUserAccess.project);
+  },[currentUserAccess]);
+  const filterRowsByUserProject=useCallback((rows,projectGetter=(r)=>r?.proyecto)=>{
+    const arr=Array.isArray(rows)?rows:[];
+    if(!currentUserAccess)return [];
+    if(currentUserAccess.isAdmin)return arr;
+    return arr.filter(r=>userCanSeeProject(projectGetter(r)));
+  },[currentUserAccess,userCanSeeProject]);
+  const handleLoginSubmit=useCallback((e)=>{
+    e.preventDefault();
+    const email=normalizeLoginEmail(loginDraft);
+    const access=getUserProjectAccess(email);
+    if(!access){setLoginError("Mail no autorizado para ingresar a la app.");return;}
+    try{window.localStorage.setItem(APP_LOGIN_STORAGE_KEY,email);}catch(_){}
+    setLoginEmail(email);
+    setLoginError("");
+  },[loginDraft]);
+  const handleLogout=useCallback(()=>{
+    try{window.localStorage.removeItem(APP_LOGIN_STORAGE_KEY);}catch(_){}
+    setLoginEmail("");
+    setLoginDraft("");
+    setLoginError("");
+  },[]);
   const[view,setView]=useState("controlErrores");
   const[loading,setLoading]=useState(false);
   const[rop02All,setRop02All]=useState([]);
@@ -11429,7 +11502,8 @@ export default function App(){
     const src=rawSources||{};
     const errs=[];
 
-    const rop05Raw=src.rop05?.ok&&src.rop05.data?normalizeROP05(src.rop05.data):[];
+    const rop05RawAll=src.rop05?.ok&&src.rop05.data?normalizeROP05(src.rop05.data):[];
+    const rop05Raw=filterRowsByUserProject(rop05RawAll,r=>r.proyecto);
     if(src.rop05&&!src.rop05.ok)errs.push({source:"ROP05",...src.rop05.error});
 
     if(rop05Raw.length){
@@ -11439,8 +11513,8 @@ export default function App(){
       setRop05([]);
     }
 
-    const rFS=src.rop02_fs?.ok&&src.rop02_fs.data?normalizeROP02(src.rop02_fs.data,"FILO DEL SOL"):[];
-    const rJM=src.rop02_jm?.ok&&src.rop02_jm.data?normalizeROP02(src.rop02_jm.data,"JOSE MARIA"):[];
+    const rFS=userCanSeeProject("FILO DEL SOL")&&src.rop02_fs?.ok&&src.rop02_fs.data?normalizeROP02(src.rop02_fs.data,"FILO DEL SOL"):[];
+    const rJM=userCanSeeProject("JOSE MARIA")&&src.rop02_jm?.ok&&src.rop02_jm.data?normalizeROP02(src.rop02_jm.data,"JOSE MARIA"):[];
     if(src.rop02_fs&&!src.rop02_fs.ok)errs.push({source:"ROP02 — Filo del Sol",...src.rop02_fs.error});
     if(src.rop02_jm&&!src.rop02_jm.ok)errs.push({source:"ROP02 — José María",...src.rop02_jm.error});
 
@@ -11472,14 +11546,14 @@ export default function App(){
     if(src.rma15_fs&&!src.rma15_fs.ok)errs.push({source:"RMA15 — Filo del Sol",...src.rma15_fs.error});
     if(src.rma15_jm&&!src.rma15_jm.ok)errs.push({source:"RMA15 — José María",...src.rma15_jm.error});
     if(rmaFS.length || rmaJM.length || src.rma15_fs || src.rma15_jm){
-      setRma15([
+      setRma15(filterRowsByUserProject([
         ...rmaFS.map(r=>normalizeRMA15({...r,_proyectoForzado:"FILO DEL SOL"},insumosMap)),
         ...rmaJM.map(r=>normalizeRMA15({...r,_proyectoForzado:"JOSE MARIA"},insumosMap)),
-      ]);
+      ],r=>r.proyecto));
     }
 
     if(src.lista_equipos?.ok&&src.lista_equipos.data){
-      setListaEquipos(src.lista_equipos.data);
+      setListaEquipos(filterRowsByUserProject(src.lista_equipos.data,r=>getValue(r,["Lugar de alquiler","LUGAR DE ALQUILER","Proyecto","PROYECTO","Lugar","LUGAR","Obra","OBRA"])));
     }else if(src.lista_equipos&&!src.lista_equipos.ok){
       errs.push({source:"Lista Maestra de Equipos",...src.lista_equipos.error});
       setListaEquipos([]);
@@ -11487,9 +11561,10 @@ export default function App(){
 
     setErrors(errs);
     setDataHydrated(true);
-  },[rawSources]);
+  },[rawSources,filterRowsByUserProject,userCanSeeProject]);
 
   const loadInitial=useCallback(async()=>{
+    if(!currentUserAccess)return;
     setLoading(true);setErrors([]);setFatalError(null);
     try{
       const h=await fetchHealth(APPS_SCRIPT_URL);
@@ -11497,9 +11572,10 @@ export default function App(){
       setLastUpdate(new Date());
     }catch(err){setFatalError(err.message);}
     finally{setLoading(false);}
-  },[]);
+  },[currentUserAccess]);
 
   const loadSources=useCallback(async(sources,{force=false}={})=>{
+    if(!currentUserAccess)return;
     const loadedNow=loadedSourcesRef.current||{};
     const currentSources=rawSourcesRef.current||{};
     const hasUsableSource=(k)=>{
@@ -11532,23 +11608,26 @@ export default function App(){
       setLastUpdate(new Date());
     }catch(err){setFatalError(err.message);}
     finally{setLoading(false);}
-  },[]);
+  },[currentUserAccess]);
 
   const loadData=useCallback(async()=>{
+    if(!currentUserAccess)return;
     const sources=VIEW_SOURCES[view]||[];
     if(sources.length) await loadSources(sources,{force:true});
     else await loadInitial();
-  },[view,loadSources,loadInitial]);
+  },[view,loadSources,loadInitial,currentUserAccess]);
 
   useEffect(()=>{
+    if(!currentUserAccess)return;
     loadSources(VIEW_SOURCES[view]||[]);
-  },[view,loadSources]);
+  },[view,loadSources,currentUserAccess]);
 
   const navStructure=[
     {id:"controlErrores",icon:"warn",label:"Control de errores",type:"item",color:C.red},
     {id:"ctrlEquipo",icon:"bulldozer",label:"Control por Equipo",type:"item",color:C.accent},
+    {id:"control",icon:"check",label:"Control ROP05 vs ROP02",type:"item",color:C.green},
   ];
-  const titles={bienvenida:"Bienvenida",dashboard:"Dashboard",costosMant:"Informe de Costos de Mantenimiento",listaEquipos:"Lista Maestra de Equipos",rop02:"Equipos",horometros:"Horómetros",vehiculos:"Vehículos y Camionetas",controlErrores:"Control de errores",ctrlEquipo:"Control por Equipo",combustible:"Análisis de Combustible",rop05:"Productividad",ranking:"Ranking de Operarios",chc:"ICHC — Indicador Control de Horas Contratadas",mant:"Mantenimiento",rma15CtrlEquipo:"Control por Equipo",costosUnitarios:"Costos Unitarios",control:"Consistencia ROP02 vs ROP05"};
+  const titles={bienvenida:"Bienvenida",dashboard:"Dashboard",costosMant:"Informe de Costos de Mantenimiento",listaEquipos:"Lista Maestra de Equipos",rop02:"Equipos",horometros:"Horómetros",vehiculos:"Vehículos y Camionetas",controlErrores:"Control de errores",ctrlEquipo:"Control por Equipo",combustible:"Análisis de Combustible",rop05:"Productividad",ranking:"Ranking de Operarios",chc:"ICHC — Indicador Control de Horas Contratadas",mant:"Mantenimiento",rma15CtrlEquipo:"Control por Equipo",costosUnitarios:"Costos Unitarios",control:"Control ROP05 vs ROP02"};
   const titleHelp={
     dashboard:"Resumen general de la operación: KPIs y gráficos de Equipos, Productividad y Mantenimiento.",
     listaEquipos:"Listado maestro de equipos tomado desde la planilla nueva. Se carga bajo demanda para no demorar el inicio de la app.",
@@ -11567,6 +11646,10 @@ export default function App(){
     control:"Cruza ROP02 (partes diarios) contra ROP05 (producción) para detectar registros de un lado que no tienen su contraparte en el otro (turnos sin producción cargada o producción sin parte diario).",
   };
   const SW=sidebarOpen?240:52;
+
+  if(!currentUserAccess){
+    return <LoginScreen email={loginDraft} setEmail={setLoginDraft} onLogin={handleLoginSubmit} error={loginError}/>;
+  }
 
   return(
     <>
@@ -11627,6 +11710,11 @@ export default function App(){
               {titleHelp[view]&&<HelpTip text={titleHelp[view]}/>}
             </div>
             <div style={{display:"flex",alignItems:"center",gap:12}}>
+              <div style={{display:"flex",alignItems:"center",gap:8,padding:"5px 9px",background:C.surface,border:`1px solid ${C.border}`,borderRadius:8}}>
+                <span style={{fontSize:10,color:C.textSub,maxWidth:210,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{currentUserAccess.email}</span>
+                <span style={{fontSize:9,fontWeight:900,color:currentUserAccess.isAdmin?C.yellow:C.green,background:currentUserAccess.isAdmin?C.yellowDim:C.greenDim,border:`1px solid ${(currentUserAccess.isAdmin?C.yellow:C.green)}44`,borderRadius:7,padding:"1px 6px"}}>{userProjectLabel}</span>
+                <button onClick={handleLogout} style={{background:"transparent",border:"none",color:C.textMuted,cursor:"pointer",fontSize:10,fontWeight:800}}>Salir</button>
+              </div>
               {lastUpdate&&<span style={{fontSize:10,color:C.textMuted}}>Actualizado: {lastUpdate.toLocaleTimeString("es-AR")}</span>}
               <button onClick={loadData} disabled={loading} style={{display:"flex",alignItems:"center",gap:5,background:C.accentDim,border:`1px solid ${C.accent}44`,borderRadius:7,padding:"6px 12px",cursor:loading?"not-allowed":"pointer",color:C.accent,fontSize:12,fontWeight:600,fontFamily:"Inter"}}>
                 {loading?<Spinner size={12}/>:<Icon name="refresh" size={13} color={C.accent}/>}
